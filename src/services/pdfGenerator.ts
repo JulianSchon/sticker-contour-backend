@@ -2,8 +2,7 @@ import PDFDocument from 'pdfkit';
 import type { ContourParams } from '../types/contour';
 import type { EdgeColor } from './edgeColor';
 
-const DPI = 300;
-const SCALE_FACTOR = 72 / DPI; // pixels → PDF points
+const DPI = 300; // default working-image DPI (see sizeScaling.resolveTargetSize)
 const STROKE_WIDTH_PX = 2;
 const SAFETY_MARGIN_PX = 10;
 const PAGE_MARGIN_INCHES = 0.1; // ~3 mm
@@ -130,7 +129,9 @@ export async function generateContourPdf(
   pageBleedPx = 0, // px the page extends past the cut; the cut becomes the TrimBox
   bodyFill?: EdgeColor, // fill the body path with this color UNDER the image (geometric shapes)
   bleedColor?: EdgeColor, // fill the bleed band OUTSIDE the cut with this color (all shapes)
+  dpi = DPI,       // DPI of the bitmap/paths; px / dpi is the physical size (drops below 300 for oversize stickers)
 ): Promise<Buffer> {
+  const SCALE_FACTOR = 72 / dpi; // pixels → PDF points
   const needsKiss = params.cutMode === 'kiss' || params.cutMode === 'both';
   const needsPerf = (params.cutMode === 'perf' || params.cutMode === 'both') && !!perfSvgPath;
 
@@ -168,14 +169,14 @@ export async function generateContourPdf(
       needsKiss ? Math.abs(params.kissOffset) : 0,
       needsPerf ? Math.abs(params.perfOffset) : 0,
     );
-    const padding = maxOffsetPx + (PAGE_MARGIN_INCHES * DPI) + STROKE_WIDTH_PX + SAFETY_MARGIN_PX;
+    const padding = maxOffsetPx + (PAGE_MARGIN_INCHES * dpi) + STROKE_WIDTH_PX + SAFETY_MARGIN_PX;
     cropMinX = -padding;
     cropMinY = -padding;
     cropMaxX = bitmapWidth + padding;
     cropMaxY = bitmapHeight + padding;
   }
 
-  // ── PDF page dimensions (pixels → points at 300 DPI) ────────────────────
+  // ── PDF page dimensions (pixels → points at the working DPI) ────────────
   const pageWidthPt  = (cropMaxX - cropMinX) * SCALE_FACTOR;
   const pageHeightPt = (cropMaxY - cropMinY) * SCALE_FACTOR;
 
