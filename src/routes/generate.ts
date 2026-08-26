@@ -9,7 +9,8 @@ import { sampleArtworkEdgeColor } from '../services/edgeColor';
 import { translateSvgPath } from '../utils/svgPathParser';
 import { dropInnerHoles, keepOutermostPath } from '../utils/pathFilter';
 import { buildGeometricPath, geometricPad } from '../services/geometricPaths';
-import { cmToTargetPx, geometricImageScale, MAX_TARGET_PX } from '../services/sizeScaling';
+import { cmToPx300, fitWorkingCanvas, toCanvasPx, geometricImageScale, scalePx300, BASE_DPI, MAX_TARGET_PX } from '../services/sizeScaling';
+import type { Dims } from '../services/sizeScaling';
 import type { ContourPreviewResponse } from '../types/contour';
 
 const router = Router();
@@ -131,7 +132,7 @@ router.post(
     try {
       if (!req.file) { res.status(400).json({ error: 'No image uploaded' }); return; }
 
-      const params = clampParams({
+      const rawParams = clampParams({
         threshold: parseFloat(req.body.threshold),
         kissOffset: parseFloat(req.body.kissOffset),
         perfOffset: parseFloat(req.body.perfOffset),
@@ -148,41 +149,60 @@ router.post(
       const nativeWidth = meta.width ?? 0;
       const nativeHeight = meta.height ?? 0;
 
-      // ── Physical size: scale the working image so pixels ÷ 300 DPI = the
+      // ── Physical size: scale the working image so pixels ÷ DPI = the
       // customer's chosen cm. Geometric → the cut OUTLINE is the chosen size;
       // contour → the ARTWORK is the chosen size. Absent/≤0 cm → unchanged.
+      // There is no upper size limit: everything is first solved in 300-DPI
+      // pixels, then the whole CANVAS is scaled down uniformly to fit
+      // MAX_TARGET_PX and the PDF DPI drops with it (see fitWorkingCanvas).
       const widthCm = parseFloat(req.body.widthCm);
       const heightCm = parseFloat(req.body.heightCm);
       const hasCm = widthCm > 0 && heightCm > 0 && nativeWidth > 0 && nativeHeight > 0;
+
+      // Working canvas in 300-DPI px. Contour: the artwork IS the size. Geometric:
+      // solve the image scale so the cut outline (shape + offset) is the size —
+      // the canvas is then larger than the outline (shapeSize < 100%).
+      let canvas300: Dims | null = null;
+      if (hasCm) {
+        const size300 = cmToPx300(widthCm, heightCm);
+        if (rawParams.shapeType === 'contour') {
+          canvas300 = size300;
+        } else {
+          const usesPerf = rawParams.cutMode === 'perf' || rawParams.cutMode === 'both';
+          const outerOffset = usesPerf ? rawParams.perfOffset : rawParams.kissOffset;
+          const withO = computePathBBox(buildGeometricPath(nativeWidth, nativeHeight, rawParams.shapeType, outerOffset, rawParams.shapeSize, rawParams.shapeOffsetX, rawParams.shapeOffsetY));
+          const noO = computePathBBox(buildGeometricPath(nativeWidth, nativeHeight, rawParams.shapeType, 0, rawParams.shapeSize, rawParams.shapeOffsetX, rawParams.shapeOffsetY));
+          if (withO && noO) {
+            let { sx, sy } = geometricImageScale(
+              { w: withO.maxX - withO.minX, h: withO.maxY - withO.minY },
+              { w: noO.maxX - noO.minX, h: noO.maxY - noO.minY },
+              size300,
+            );
+            // Circle and square are isotropic — keep them undistorted.
+            if (rawParams.shapeType === 'circle' || rawParams.shapeType === 'square') {
+              const s = Math.min(sx, sy); sx = s; sy = s;
+            }
+            canvas300 = { w: nativeWidth * sx, h: nativeHeight * sy };
+          }
+        }
+      }
+
+      const fit = canvas300 ? fitWorkingCanvas(canvas300) : { scale: 1, dpi: BASE_DPI };
+      const dpi = fit.dpi;
+
+      // Offsets arrive in px at 300 DPI (mm × 300/25.4). When the working image
+      // runs at a lower DPI, rescale them so the cut offset stays the same in mm.
+      const params = fit.scale < 1
+        ? { ...rawParams, kissOffset: scalePx300(rawParams.kissOffset, fit.scale), perfOffset: scalePx300(rawParams.perfOffset, fit.scale) }
+        : rawParams;
 
       let workingBuffer = req.file.buffer;
       let originalWidth = nativeWidth;
       let originalHeight = nativeHeight;
 
-      if (hasCm) {
-        const target = cmToTargetPx(widthCm, heightCm);
-        if (params.shapeType === 'contour') {
-          originalWidth = target.w;
-          originalHeight = target.h;
-        } else {
-          const usesPerf = params.cutMode === 'perf' || params.cutMode === 'both';
-          const outerOffset = usesPerf ? params.perfOffset : params.kissOffset;
-          const withO = computePathBBox(buildGeometricPath(nativeWidth, nativeHeight, params.shapeType, outerOffset, params.shapeSize, params.shapeOffsetX, params.shapeOffsetY));
-          const noO = computePathBBox(buildGeometricPath(nativeWidth, nativeHeight, params.shapeType, 0, params.shapeSize, params.shapeOffsetX, params.shapeOffsetY));
-          if (withO && noO) {
-            let { sx, sy } = geometricImageScale(
-              { w: withO.maxX - withO.minX, h: withO.maxY - withO.minY },
-              { w: noO.maxX - noO.minX, h: noO.maxY - noO.minY },
-              target,
-            );
-            // Circle and square are isotropic — keep them undistorted.
-            if (params.shapeType === 'circle' || params.shapeType === 'square') {
-              const s = Math.min(sx, sy); sx = s; sy = s;
-            }
-            originalWidth = Math.max(1, Math.min(MAX_TARGET_PX, Math.round(nativeWidth * sx)));
-            originalHeight = Math.max(1, Math.min(MAX_TARGET_PX, Math.round(nativeHeight * sy)));
-          }
-        }
+      if (canvas300) {
+        originalWidth = toCanvasPx(canvas300.w, fit.scale);
+        originalHeight = toCanvasPx(canvas300.h, fit.scale);
         if (originalWidth !== nativeWidth || originalHeight !== nativeHeight) {
           workingBuffer = await sharp(req.file.buffer)
             .rotate()
@@ -272,7 +292,7 @@ router.post(
       // Single stickers opt in; the kiss-cut sheet opts out (bleed=false).
       const bleedRequested = req.body.bleed !== 'false' && req.body.bleed !== false;
       const BLEED_MM = 3;
-      const pageBleedPx = bleedRequested ? Math.round((BLEED_MM * 300) / 25.4) : 0; // ~35px @300dpi
+      const pageBleedPx = bleedRequested ? Math.round((BLEED_MM * dpi) / 25.4) : 0; // ~35px @300dpi
       const bleedColor = bleedRequested ? edgeColor : undefined;
 
       const pdfBuffer = await generateContourPdf(
@@ -290,6 +310,7 @@ router.post(
         pageBleedPx,
         bodyFill,
         bleedColor,
+        dpi,
       );
 
       res.setHeader('Content-Type', 'application/pdf');
