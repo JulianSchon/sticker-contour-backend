@@ -6,6 +6,7 @@ import { traceBitmap } from '../services/contourTracer';
 import { clampParams } from '../services/pathSmoother';
 import { generateContourPdf, computePathBBox } from '../services/pdfGenerator';
 import { sampleArtworkEdgeColor } from '../services/edgeColor';
+import { compensateColor, compensatePng } from '../services/printTone';
 import { translateSvgPath } from '../utils/svgPathParser';
 import { dropInnerHoles, keepOutermostPath } from '../utils/pathFilter';
 import { buildGeometricPath, geometricPad } from '../services/geometricPaths';
@@ -284,7 +285,10 @@ router.post(
       // band (all shapes) and the geometric body fill.
       const rawForEdge = await sharp(imageForPdf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
       const edgeColor = sampleArtworkEdgeColor(rawForEdge.data, rawForEdge.info.width, rawForEdge.info.height);
-      const bodyFill = params.shapeType !== 'contour' ? edgeColor : undefined;
+      // Print copies get the printer tone curve (see printTone.ts). Contours were
+      // traced from the untouched image above, so cut lines don't move.
+      const printEdgeColor = compensateColor(edgeColor);
+      const bodyFill = params.shapeType !== 'contour' ? printEdgeColor : undefined;
 
       // ── Print bleed: a thin SOLID edge-colour band OUTSIDE the cut so a
       // misaligned cut lands on ink, not white substrate. The cut is the TrimBox;
@@ -293,10 +297,10 @@ router.post(
       const bleedRequested = req.body.bleed !== 'false' && req.body.bleed !== false;
       const BLEED_MM = 3;
       const pageBleedPx = bleedRequested ? Math.round((BLEED_MM * dpi) / 25.4) : 0; // ~35px @300dpi
-      const bleedColor = bleedRequested ? edgeColor : undefined;
+      const bleedColor = bleedRequested ? printEdgeColor : undefined;
 
       const pdfBuffer = await generateContourPdf(
-        imageForPdf,
+        await compensatePng(imageForPdf),
         kissSvgPath,
         perfSvgPath,
         unpaddedW,

@@ -1,6 +1,7 @@
 import PDFDocument from 'pdfkit';
 import type { StickerTemplate } from '../templates';
 import type { EdgeColor } from './edgeColor';
+import { compensatePng } from './printTone';
 
 const MM2PT = 72 / 25.4; // mm → PDF points
 
@@ -42,7 +43,9 @@ export async function generateTemplatePdf(
   doc.save();
   for (const s of template.shields) doc.path(s.clipPath);
   doc.clip();
-  doc.image(designPng, 0, 0, { width: template.widthMm, height: template.heightMm });
+  // Design gets the printer tone curve (printTone.ts); bgColor is the customer's
+  // chosen solid colour and stays exact (pure black keeps full contrast).
+  doc.image(await compensatePng(designPng), 0, 0, { width: template.widthMm, height: template.heightMm });
   doc.restore();
 
   // 4. cut lines — shields = CutContour, sheet = PerfCutContour (hairline ~0.25pt)
