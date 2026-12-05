@@ -1,11 +1,11 @@
 import type { StickerTemplate } from './index';
 
 /** Colour bleed painted past the label cut (mm). */
-const BLEED_MM = 2;
+export const BLEED_MM = 2;
 /** Gap between the printed extent (clip) and the sheet perf cut (mm). */
-const SHEET_GAP_MM = 1;
+export const SHEET_GAP_MM = 1;
 /** Artboard margin outside the sheet perf cut (mm). */
-const OUTER_MM = 3;
+export const OUTER_MM = 3;
 /** Total artboard margin per side around the label cut (mm). */
 export const MARGIN_MM = BLEED_MM + SHEET_GAP_MM + OUTER_MM;
 
