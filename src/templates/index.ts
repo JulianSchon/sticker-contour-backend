@@ -1,4 +1,5 @@
 import peltor from './peltor.json';
+import { buildCirclePairTemplate } from './circlePair';
 import {
   PARAMETRIC_TEMPLATES,
   buildParametricTemplate,
@@ -19,6 +20,8 @@ export interface StickerTemplate {
 
 const FIXED_TEMPLATES: Record<string, StickerTemplate> = {
   peltor: peltor as StickerTemplate,
+  // SteelSeries Arctis Nova headset plates: two Ø44 mm round stickers.
+  'arctis-nova': buildCirclePairTemplate({ id: 'arctis-nova', name: 'SteelSeries Arctis Nova', cutDiameterMm: 44 }),
 };
 
 export type TemplateResolution =
