@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import { PDFDocument, degrees, rgb } from 'pdf-lib';
+import { sheetCutGeometry, drawSheetPerfCut, DEFAULT_SHEET_RADIUS_MM } from '../utils/sheetCut';
 
 const router = Router();
 
@@ -98,6 +99,8 @@ interface ExportLayout {
   totalLengthMm: number;
   copies: ExportCopy[];
   regmarkType?: 'opos' | 'roland' | 'graphtec' | 'none';
+  /** Kiss-cut sheet product: perf-cut the sheet outline (rounded corners). Only with regmarkType 'none'. */
+  sheetCut?: { cornerRadiusMm?: number };
 }
 
 router.post(
@@ -120,6 +123,13 @@ router.post(
       const { foilWidthMm, totalLengthMm, copies, regmarkType = 'opos' } = layout;
       const MM_TO_PT = 72 / 25.4;
 
+      // Sheet product: the page grows by a small margin and the sheet outline is
+      // perf-cut. Mark-based roll layouts keep their own geometry untouched.
+      const sheet = regmarkType === 'none' && layout.sheetCut
+        ? sheetCutGeometry(foilWidthMm, totalLengthMm, Number(layout.sheetCut.cornerRadiusMm ?? DEFAULT_SHEET_RADIUS_MM))
+        : null;
+      const sheetPadPt = sheet ? sheet.marginMm * MM_TO_PT : 0;
+
       const marginMm = regmarkType === 'roland' ? ROLAND_MARGIN_MM
         : regmarkType === 'graphtec' ? GRAPHTEC_MARGIN_MM
         : regmarkType === 'none' ? 0
@@ -131,8 +141,8 @@ router.post(
       const marginPt     = marginMm * MM_TO_PT;
       const bleedPt      = bleedMm  * MM_TO_PT;
       // Roland: page is wider/taller by bleed on all sides so circles aren't clipped
-      const pageWidthPt  = foilWidthPt  + bleedPt * 2;
-      const pageHeightPt = contentHPt + marginPt * 2 + bleedPt * 2;
+      const pageWidthPt  = foilWidthPt  + bleedPt * 2 + sheetPadPt * 2;
+      const pageHeightPt = contentHPt + marginPt * 2 + bleedPt * 2 + sheetPadPt * 2;
 
       const sourceDocs = await Promise.all(
         files.map(f => PDFDocument.load(f.buffer))
@@ -147,8 +157,8 @@ router.post(
         if (!srcDoc) continue;
         const [embeddedPage] = await outDoc.embedPdf(srcDoc, [0]);
 
-        const xPt = bleedPt + copy.x * MM_TO_PT;
-        const yPt = bleedPt + marginPt + contentHPt
+        const xPt = sheetPadPt + bleedPt + copy.x * MM_TO_PT;
+        const yPt = sheetPadPt + bleedPt + marginPt + contentHPt
                   - copy.y * MM_TO_PT
                   - copy.heightMm * MM_TO_PT;
 
@@ -169,6 +179,8 @@ router.post(
           });
         }
       }
+
+      if (sheet) drawSheetPerfCut(outDoc, outPage, sheet, MM_TO_PT);
 
       // ── Draw registration marks ──────────────────────────────────────────
       if (regmarkType === 'roland') {
